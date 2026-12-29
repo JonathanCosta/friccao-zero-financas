@@ -2,15 +2,17 @@
 import { onMounted, ref, provide } from 'vue'
 import { useAuth } from './store/auth'
 import { db } from './db/dexie'
+import { setDispositivoId } from './services/device'
 import SetupDevice from './components/SetupDevice.vue'
 import InstallPrompt from './components/InstallPrompt.vue'
 
-const { state, init, isDeviceProvisioned, setDeviceToken } = useAuth()
+const { state, init, isDeviceProvisioned, setDeviceToken, clearDeviceToken } = useAuth()
 const ready = ref(false)
 
 provide('auth', { state })
 
 onMounted(async () => {
+  window.addEventListener('dimdim-token-recusado', clearDeviceToken)
   try {
     init()
     await db.seedDefaultCategories()
@@ -21,7 +23,8 @@ onMounted(async () => {
   }
 })
 
-function onProvisioned(token: string) {
+function onProvisioned(token: string, dispositivoId?: string) {
+  if (dispositivoId) setDispositivoId(dispositivoId)
   setDeviceToken(token)
 }
 </script>

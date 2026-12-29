@@ -40,7 +40,7 @@ async function onInput() {
       .or('tipo')
       .equals('misto')
       .toArray()
-    categorias.value = cats
+    categorias.value = cats.filter((c) => !c.deletado_em)
     open.value = true
   }, 200)
 }
