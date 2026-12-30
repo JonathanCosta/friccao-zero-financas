@@ -853,6 +853,10 @@ export async function createMockGasServer(options = {}) {
         jsonReply(res, 400, { ok: false, erro: 'requisicao_invalida' })
         return
       }
+      if (!dados.chave_muse) {
+        const q = new URL(req.url, 'http://localhost').searchParams.get('chave_muse')
+        if (q) dados.chave_muse = q
+      }
       const action = dados.action || ''
       let saida
       if (action === 'provision') saida = handleProvision(dados)
