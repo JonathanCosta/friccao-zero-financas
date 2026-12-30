@@ -10,7 +10,7 @@ var MUSES_HEADERS = [
   'muse', 'chave_hash', 'escopo', 'criado_em', 'ultimo_uso_em', 'revogado_em'
 ];
 
-function autenticarMuse(chaveMuse) {
+function autenticarMuse(chaveMuse, escopoNecessario) {
   if (!chaveMuse || typeof chaveMuse !== 'string' || chaveMuse.length > 300) return null;
   try {
     var sheet = getOrCreateSheet(SHEET_MUSES, MUSES_HEADERS);
@@ -21,7 +21,8 @@ function autenticarMuse(chaveMuse) {
     if (valorTexto(row[5])) return null;
     var escopo = valorTexto(row[2]) || '';
     var escopos = escopo.split(',').map(function (e) { return e.trim(); });
-    if (escopos.indexOf('criar_lancamento') < 0 && escopos.indexOf('*') < 0) return null;
+    var necessario = escopoNecessario || 'criar_lancamento';
+    if (escopos.indexOf(necessario) < 0 && escopos.indexOf('*') < 0) return null;
     try {
       sheet.getRange(linha, 5).setValue(new Date().toISOString());
     } catch (e) {
@@ -173,7 +174,7 @@ function validarLancamento(d, operacao) {
 }
 
 function doLancar(dados) {
-  var muse = autenticarMuse(dados.chave_muse);
+  var muse = autenticarMuse(dados.chave_muse, 'criar_lancamento');
   if (!muse) return { ok: false, erro: 'nao_autorizado' };
 
   var operacao = dados.operacao || 'criar';

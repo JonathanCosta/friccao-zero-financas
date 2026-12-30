@@ -1,5 +1,5 @@
 import { db, type Categoria, type Movimentacao } from '../db/dexie'
-import { CONFIG } from '../config'
+import { getEffectiveGasUrl } from '../config'
 import {
   getDeviceToken,
   markTokenRefused,
@@ -189,6 +189,10 @@ export async function syncToGAS(): Promise<SyncResult> {
   if (!token) {
     return { synced: false, message: 'Dispositivo não provisionado' }
   }
+  const gasUrl = getEffectiveGasUrl()
+  if (!gasUrl) {
+    return { synced: false, message: 'URL do servidor não configurada' }
+  }
 
   const ultimoPush = localStorage.getItem('ultimo_push') || ''
   const dirty = await db.getDirtyRecords(ultimoPush)
@@ -214,7 +218,7 @@ export async function syncToGAS(): Promise<SyncResult> {
   }
 
   try {
-    const response = await fetch(CONFIG.GAS_URL, {
+    const response = await fetch(gasUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'text/plain' },
       body: JSON.stringify({

@@ -29,6 +29,7 @@ GAS (backend pobre em Sheets)
   ├── Auth.gs ─────────────── provisionamento; planilha guarda hash SHA-256 do token
   ├── Sync.gs ─────────────── sync2 com LockService, upsert em lote por ID, sequência
   ├── Lancar.gs ───────────── endpoint estreito das Muses (chave própria por Muse)
+  ├── Resumo.gs ───────────── resumo_semanal das Muses (escopo leitura_resumo)
   ├── Sheets.gs ───────────── getSheetByName, sanitização de fórmula, batch helpers
   └── Utils.gs
 ```
@@ -155,6 +156,76 @@ Payload de criação:
 - Lançamentos e categorias criados caem nas abas `movimentacoes`/`categorias` e descem para os
   aparelhos no próximo `sync2`.
 
+### Endpoint das Muses (`action: resumo_semanal`)
+
+Leitura resumida para review financeiro semanal conjunto, sem acesso amplo à planilha.
+Autenticação com a mesma `chave_muse` (hash na aba `muses`), mas com escopo próprio
+**`leitura_resumo`**. Chave sem esse escopo recebe `{ ok: false, erro: "nao_autorizado" }`;
+uma chave só com `leitura_resumo` não consegue chamar `lancar` (que exige `criar_lancamento`).
+Para conceder, inclua o escopo na coluna `escopo` da linha da Muse separado por vírgula, por
+exemplo `criar_lancamento,leitura_resumo` (ou `leitura_resumo` para acesso somente leitura).
+
+Payload:
+
+```json
+{
+  "action": "resumo_semanal",
+  "chave_muse": "<chave>",
+  "semana_inicio": "2026-12-28"
+}
+```
+
+- `semana_inicio` é opcional (`YYYY-MM-DD`); a semana é sempre normalizada para segunda a domingo
+  (fuso `America/Sao_Paulo`). Também é aceito `data_referencia` (`YYYY-MM-DD`) como alternativa:
+  qualquer data válida aponta para a semana (segunda a domingo) que a contém.
+- Sem `semana_inicio`/`data_referencia`, usa a semana atual em `America/Sao_Paulo`.
+- Data inválida → `{ ok: false, erro: "data_invalida" }`.
+- Leitura em lote (`getValues`), sem `LockService`, ignorando registros com `deletado_em`.
+- Categoria vem do nome atual na aba `categorias`; se a categoria não existir mais, usa
+  `"Sem categoria"`. Valores internos em reais (com sinal) viram centavos inteiros na borda.
+
+Resposta:
+
+```json
+{
+  "ok": true,
+  "semana": { "inicio": "2026-12-28", "fim": "2027-01-03" },
+  "semana_anterior": { "inicio": "2026-12-21", "fim": "2026-12-27" },
+  "totais": {
+    "entradas_centavos": 500000,
+    "saidas_centavos": 48550,
+    "saldo_centavos": 451450,
+    "lancamentos": 7
+  },
+  "comparacao": { "saidas_centavos_delta": 33550, "saidas_percentual": 223.67 },
+  "por_categoria": [
+    {
+      "categoria": "Mercado",
+      "tipo": "saida",
+      "total_centavos": 15050,
+      "lancamentos": 2,
+      "delta_centavos_vs_anterior": 5050
+    }
+  ],
+  "maiores_gastos": [
+    { "data": "2026-12-28", "descricao": "Aluguel", "categoria": "Moradia", "valor_centavos": 30000 }
+  ],
+  "por_origem": [
+    { "origem": "muse-teste", "lancamentos": 7, "saidas_centavos": 48550 }
+  ]
+}
+```
+
+- `entradas_centavos`/`saidas_centavos` são magnitudes positivas; `saldo_centavos` é
+  `entradas - saídas`. `por_categoria` separa entradas e saídas por `tipo`, com saídas primeiro
+  ordenadas por total desc; `total_centavos` é magnitude positiva e
+  `delta_centavos_vs_anterior` compara com a mesma categoria/tipo na semana anterior.
+- `comparacao` compara com a semana imediata anterior (7 dias antes do início):
+  `saidas_percentual` é `null` quando não há saídas na semana anterior.
+- `maiores_gastos` traz no máximo 5 saídas (data, descrição, categoria e valor) e nunca expõe
+  `transacao_id`, tokens ou hashes.
+- `por_origem` usa `origem_registro` (fallback `dispositivo_origem`).
+
 ---
 
 ## Atualizar o GAS no Apps Script
@@ -162,7 +233,7 @@ Payload de criação:
 1. Abra o projeto no Apps Script vinculado à planilha.
 2. Em **Propriedades do Script**, garanta `CHAVE_SECRETA` (chave mestra de provisionamento).
 3. Copie/atualize os arquivos `.gs` de `gas/`: `Código.gs`, `Auth.gs`, `Sync.gs`, `Lancar.gs`,
-   `Sheets.gs`, `Utils.gs`.
+   `Resumo.gs`, `Sheets.gs`, `Utils.gs`.
 4. Publique uma nova versão do Web App (Implantar → Gerenciar implantações → Editar → Nova versão).
 5. As abas/colunas novas são criadas/estendidas automaticamente no primeiro uso.
    A planilha atual pode ser usada como ambiente de teste; depois Jonathan limpa e sincroniza do zero.
@@ -182,17 +253,53 @@ texto na planilha legada deixam de validar; o aparelho deve ser **re-provisionad
    `printf '%s' 'SUA_CHAVE_FORTE' | sha256sum`
 2. Na aba `muses` (criada pelo GAS com cabeçalhos `muse, chave_hash, escopo, criado_em, ultimo_uso_em, revogado_em`),
    adicione uma linha: `nome_da_muse | <hash_hex> | criar_lancamento | <ISO> | |`
+   (para permitir também o resumo semanal, use `criar_lancamento,leitura_resumo`; para somente
+   leitura, use `leitura_resumo`).
 3. Entregue a chave em texto apenas para a Muse, fora do repositório.
 4. Para revogar, preencha `revogado_em` na linha da Muse. Para rotacionar, troque `chave_hash`.
 
 ---
 
+## Self-hosted (usar com a própria planilha)
+
+1. Faça uma cópia da planilha modelo no Google Sheets.
+2. Abra **Extensões → Apps Script** e copie os arquivos `.gs` de `gas/` para o projeto da sua cópia.
+3. Em **Propriedades do Script**, defina `CHAVE_SECRETA` com uma chave forte (será a chave de
+   instalação usada no app; nunca commite a chave).
+4. Publique em **Implantar → Novo implantação → Web App**, executando como o proprietário e com
+   acesso **"Qualquer pessoa"**. Sem esse acesso, o app recebe HTML de login em vez de JSON.
+5. Copie a URL do Web App (`https://script.google.com/macros/s/.../exec`).
+6. Abra o dimdim no aparelho, cole a URL do Web App no campo do setup, informe a chave de
+   instalação e o nome do aparelho. O app testa o `GET` do servidor (espera
+   `{ ok: true, app: "Financeiro PWA" }`), provisiona o aparelho e salva URL + token localmente.
+
+### Prioridade da URL do GAS
+
+Resolução em tempo de execução, por aparelho:
+
+1. URL salva no aparelho (`localStorage`, chave `gas_url`);
+2. `VITE_GAS_URL` definida no build (opcional, funciona como padrão);
+3. mock local `/gas-api` apenas em desenvolvimento.
+
+A URL salva precisa ser `https://script.google.com/...` (em DEV também é aceito o mock local).
+URL inválida não é salva. Sem URL configurada, o modo offline continua disponível.
+
+### Trocar de servidor
+
+A URL pode ser editada na tela de setup (inclusive quando o token anterior foi recusado). Ao
+trocar para uma URL diferente, o app limpa o token/dispositivo, o cursor de sync e a fila de
+pendências; as categorias e movimentações locais são **mantidas** e serão enviadas à nova
+planilha no próximo sync. Será necessário provisionar o aparelho novamente com a chave mestra
+do novo servidor. Confira o aviso exibido na tela antes de confirmar.
+
 ## Provisionar aparelhos
 
-1. Em produção, defina `VITE_GAS_URL` no secret do build (nunca no código).
+1. Em produção, `VITE_GAS_URL` é opcional: a URL também pode ser informada no setup de cada
+   aparelho (nunca coloque segredos no código ou no build).
 2. Abra o app no aparelho; sem `device_token`, a tela de setup aparece.
-3. Digite a chave mestra (`CHAVE_SECRETA` configurada no Apps Script).
-4. O app recebe `token_acesso`, salva o token localmente e passa a usar `sync2`.
+3. Informe a URL do Web App (pré-preenchida com a URL efetiva, se houver), a chave mestra
+   (`CHAVE_SECRETA` configurada no Apps Script) e o nome do aparelho.
+4. O app testa a conexão, recebe `token_acesso`, salva URL + token localmente e passa a usar `sync2`.
 5. Para cada aparelho adicional, repita o setup com a mesma chave mestra; cada um recebe token próprio.
 6. Em dev (`npm run dev` + mock), o mock exige a chave mestra configurada (padrão `teste123`,
    ou `MOCK_MASTER_KEY`); chave ausente/errada retorna `nao_autorizado`, como no GAS real. Sem

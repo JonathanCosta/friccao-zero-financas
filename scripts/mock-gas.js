@@ -2,7 +2,7 @@
 /**
  * Mock GAS Server — Simula o backend Google Apps Script localmente.
  * Contrato real: toda resposta tem `ok` booleano; autenticação falha com
- * `nao_autorizado`; ações provision | sync2 | lancar.
+ * `nao_autorizado`; ações provision | sync2 | lancar | resumo_semanal.
  *
  * Uso CLI: node scripts/mock-gas.js
  * Uso em testes: import { createMockGasServer } from './mock-gas.js'
@@ -289,12 +289,13 @@ export async function createMockGasServer(options = {}) {
     return disp
   }
 
-  function autenticarMuse(chave) {
+  function autenticarMuse(chave, escopoNecessario) {
     if (!chave || typeof chave !== 'string') return null
     const hash = sha256(chave)
+    const necessario = escopoNecessario || 'criar_lancamento'
     const muse = banco.muses.find(
       (m) => m.chave_hash === hash && !m.revogado_em &&
-        temEscopo(m.escopo || '', 'criar_lancamento')
+        temEscopo(m.escopo || '', necessario)
     )
     if (!muse) return null
     muse.ultimo_uso_em = nowISO()
@@ -527,7 +528,7 @@ export async function createMockGasServer(options = {}) {
   }
 
   function handleLancar(dados) {
-    const muse = autenticarMuse(dados.chave_muse)
+    const muse = autenticarMuse(dados.chave_muse, 'criar_lancamento')
     if (!muse) return { status: 200, body: { ok: false, erro: 'nao_autorizado' } }
 
     const operacao = dados.operacao || 'criar'
@@ -647,6 +648,178 @@ export async function createMockGasServer(options = {}) {
     return { status: 200, body: { ok: true, status: 'criado', transacao_id: mov.transacao_id, sequencia } }
   }
 
+  function hojeSaoPaulo() {
+    const partes = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit', day: '2-digit',
+    }).formatToParts(new Date())
+    const porTipo = Object.fromEntries(partes.map((p) => [p.type, p.value]))
+    return `${porTipo.year}-${porTipo.month}-${porTipo.day}`
+  }
+
+  function somarDiasISO(dataISO, dias) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dataISO)
+    const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])))
+    d.setUTCDate(d.getUTCDate() + dias)
+    const ano = d.getUTCFullYear()
+    const mes = String(d.getUTCMonth() + 1).padStart(2, '0')
+    const dia = String(d.getUTCDate()).padStart(2, '0')
+    return `${ano}-${mes}-${dia}`
+  }
+
+  function semanaDeReferencia(dataISO) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dataISO)
+    const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])))
+    const diaSemana = d.getUTCDay()
+    const deslocamentoSegunda = (diaSemana + 6) % 7
+    const inicio = somarDiasISO(dataISO, -deslocamentoSegunda)
+    const fim = somarDiasISO(inicio, 6)
+    return { inicio, fim }
+  }
+
+  function handleResumoSemanal(dados) {
+    const muse = autenticarMuse(dados.chave_muse, 'leitura_resumo')
+    if (!muse) return { status: 200, body: { ok: false, erro: 'nao_autorizado' } }
+
+    let referencia
+    if (dados.semana_inicio !== undefined && dados.semana_inicio !== null && dados.semana_inicio !== '') {
+      referencia = dados.semana_inicio
+    } else if (dados.data_referencia !== undefined && dados.data_referencia !== null && dados.data_referencia !== '') {
+      referencia = dados.data_referencia
+    } else {
+      referencia = hojeSaoPaulo()
+    }
+    if (typeof referencia !== 'string' || !validarDataISO(referencia)) {
+      return { status: 200, body: { ok: false, erro: 'data_invalida' } }
+    }
+
+    const semana = semanaDeReferencia(referencia)
+    const semanaAnterior = semanaDeReferencia(somarDiasISO(semana.inicio, -7))
+
+    const nomesCategorias = new Map()
+    for (const c of banco.categorias) {
+      if (c.categoria_id) nomesCategorias.set(c.categoria_id, c.nome)
+    }
+
+    const totais = {
+      entradas_centavos: 0, saidas_centavos: 0, saldo_centavos: 0, lancamentos: 0,
+    }
+    const totaisAnterior = { entradas_centavos: 0, saidas_centavos: 0 }
+    const catAtual = new Map()
+    const catAnterior = new Map()
+    const origemMap = new Map()
+    const gastos = []
+
+    for (const mov of banco.movimentacoes) {
+      if (mov.deletado_em) continue
+      const data = typeof mov.data_transacao === 'string'
+        ? mov.data_transacao.slice(0, 10)
+        : ''
+      if (!validarDataISO(data)) continue
+
+      const naAtual = data >= semana.inicio && data <= semana.fim
+      const naAnterior = data >= semanaAnterior.inicio && data <= semanaAnterior.fim
+      if (!naAtual && !naAnterior) continue
+
+      const valorNum = typeof mov.valor === 'number' ? mov.valor : Number(mov.valor)
+      const centavos = !Number.isFinite(valorNum) || valorNum === 0
+        ? 0
+        : Math.round(valorNum * 100)
+      const categoria = nomesCategorias.get(mov.categoria_id) || 'Sem categoria'
+      const tipo = centavos > 0 ? 'entrada' : 'saida'
+      const absoluto = Math.abs(centavos)
+      const chaveCategoria = `${categoria}|${tipo}`
+
+      if (naAnterior) {
+        if (tipo === 'entrada') totaisAnterior.entradas_centavos += absoluto
+        else totaisAnterior.saidas_centavos += absoluto
+        catAnterior.set(chaveCategoria, (catAnterior.get(chaveCategoria) || 0) + absoluto)
+      }
+
+      if (!naAtual) continue
+
+      totais.lancamentos++
+      if (tipo === 'entrada') {
+        totais.entradas_centavos += absoluto
+      } else {
+        totais.saidas_centavos += absoluto
+        gastos.push({
+          data, descricao: mov.descricao || '', categoria, valor_centavos: absoluto,
+        })
+      }
+
+      if (!catAtual.has(chaveCategoria)) {
+        catAtual.set(chaveCategoria, {
+          categoria, tipo, total_centavos: 0, lancamentos: 0,
+        })
+      }
+      const itemCat = catAtual.get(chaveCategoria)
+      itemCat.total_centavos += absoluto
+      itemCat.lancamentos++
+
+      const origem = mov.origem_registro || mov.dispositivo_origem || 'desconhecido'
+      if (!origemMap.has(origem)) {
+        origemMap.set(origem, { origem, lancamentos: 0, saidas_centavos: 0 })
+      }
+      const itemOrigem = origemMap.get(origem)
+      itemOrigem.lancamentos++
+      if (tipo === 'saida') itemOrigem.saidas_centavos += absoluto
+    }
+
+    totais.saldo_centavos = totais.entradas_centavos - totais.saidas_centavos
+
+    const por_categoria = Array.from(catAtual.entries()).map(([chave, item]) => ({
+      categoria: item.categoria,
+      tipo: item.tipo,
+      total_centavos: item.total_centavos,
+      lancamentos: item.lancamentos,
+      delta_centavos_vs_anterior: item.total_centavos - (catAnterior.get(chave) || 0),
+    }))
+    por_categoria.sort((a, b) => {
+      if (a.tipo !== b.tipo) return a.tipo === 'saida' ? -1 : 1
+      if (b.total_centavos !== a.total_centavos) return b.total_centavos - a.total_centavos
+      return a.categoria < b.categoria ? -1 : (a.categoria > b.categoria ? 1 : 0)
+    })
+
+    gastos.sort((a, b) => {
+      if (b.valor_centavos !== a.valor_centavos) return b.valor_centavos - a.valor_centavos
+      if (a.data !== b.data) return a.data < b.data ? -1 : 1
+      return a.descricao < b.descricao ? -1 : (a.descricao > b.descricao ? 1 : 0)
+    })
+    const maiores_gastos = gastos.slice(0, 5)
+
+    const por_origem = Array.from(origemMap.values())
+    por_origem.sort((a, b) => {
+      if (b.saidas_centavos !== a.saidas_centavos) return b.saidas_centavos - a.saidas_centavos
+      if (b.lancamentos !== a.lancamentos) return b.lancamentos - a.lancamentos
+      return a.origem < b.origem ? -1 : (a.origem > b.origem ? 1 : 0)
+    })
+
+    const deltaSaidas = totais.saidas_centavos - totaisAnterior.saidas_centavos
+    let percentual = null
+    if (totaisAnterior.saidas_centavos > 0) {
+      percentual = Math.round((deltaSaidas / totaisAnterior.saidas_centavos) * 10000) / 100
+    } else if (totais.saidas_centavos === 0) {
+      percentual = 0
+    }
+
+    return {
+      status: 200,
+      body: {
+        ok: true,
+        semana,
+        semana_anterior: semanaAnterior,
+        totais,
+        comparacao: {
+          saidas_centavos_delta: deltaSaidas,
+          saidas_percentual: percentual,
+        },
+        por_categoria,
+        maiores_gastos,
+        por_origem,
+      },
+    }
+  }
+
   carregar()
 
   const server = http.createServer((req, res) => {
@@ -663,7 +836,7 @@ export async function createMockGasServer(options = {}) {
       return
     }
     if (req.method === 'GET') {
-      jsonReply(res, 200, { ok: true, status: 'ok', app: 'Mock GAS Server' })
+      jsonReply(res, 200, { ok: true, status: 'ok', app: 'Financeiro PWA' })
       return
     }
     if (req.method !== 'POST') {
@@ -685,6 +858,7 @@ export async function createMockGasServer(options = {}) {
       if (action === 'provision') saida = handleProvision(dados)
       else if (action === 'sync2') saida = handleSync2(dados)
       else if (action === 'lancar') saida = handleLancar(dados)
+      else if (action === 'resumo_semanal') saida = handleResumoSemanal(dados)
       else saida = { status: 200, body: { ok: false, erro: 'acao_invalida' } }
       jsonReply(res, saida.status, saida.body)
     })

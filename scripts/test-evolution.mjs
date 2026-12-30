@@ -9,8 +9,14 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
+import crypto from 'node:crypto'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { createMockGasServer, CANONICAL_CATEGORIES } from './mock-gas.js'
+import {
+  DEV_MOCK_GAS_URL,
+  resolveGasUrl,
+  validateGasUrl,
+} from '../frontend/src/utils/gasUrl.js'
 
 const DIR = path.dirname(fileURLToPath(import.meta.url))
 const ROOT = path.resolve(DIR, '..')
@@ -673,6 +679,194 @@ test('Muse sem escopo/revogada não autoriza e dispositivo revogado perde acesso
     const r2 = await post(srv, { action: 'lancar', chave_muse: 'chave-muse-teste', idempotency_key: 'x' })
     assert.equal(r2.ok, false)
     assert.equal(r2.erro, 'nao_autorizado')
+  } finally {
+    await srv.close()
+  }
+})
+
+test('resumo_semanal: totais, categorias, delta, maiores gastos e soft delete ignorado', async () => {
+  const srv = await novoMock()
+  try {
+    const token = await provisionar(srv)
+    srv.banco.muses[0].escopo = 'criar_lancamento,leitura_resumo'
+    const agora = '2026-12-29T12:00:00.000Z'
+    const mov = (id, data, valor, categoria_id, descricao, extra = {}) => ({
+      transacao_id: id, descricao, valor, categoria_id,
+      data_transacao: data, criado_em: agora, atualizado_em: agora,
+      deletado_em: null, origem_registro: 'muse-teste',
+      comprovante_url: '', dispositivo_origem: 'muse:muse-teste',
+      versao: 1, ...extra,
+    })
+    const movs = [
+      // Semana atual: 2026-12-28 (seg) a 2027-01-03 (dom)
+      mov('mov-m1', '2026-12-29', -100.5, 'cat-mercado', 'Mercado 1'),
+      mov('mov-m2', '2026-12-30', -50, 'cat-mercado', 'Mercado 2'),
+      mov('mov-m3', '2026-12-29', 5000, 'cat-salario', 'Salário'),
+      mov('mov-m4', '2026-12-31', -20, 'cat-lazer', 'Cinema'),
+      mov('mov-m5', '2026-12-30', -10, 'cat-transporte', 'Ônibus'),
+      mov('mov-m6', '2026-12-28', -300, 'cat-moradia', 'Aluguel'),
+      mov('mov-m7', '2027-01-02', -5, 'cat-saude', 'Remédio'),
+      // Soft delete não pode entrar em nenhum total
+      mov('mov-del', '2026-12-29', -999, 'cat-mercado', 'Cancelado', {
+        deletado_em: '2026-12-30T10:00:00.000Z',
+      }),
+      // Semana anterior: 2026-12-21 a 2026-12-27
+      mov('mov-a1', '2026-12-22', -100, 'cat-mercado', 'Mercado anterior'),
+      mov('mov-a2', '2026-12-23', -50, 'cat-lazer', 'Lazer anterior'),
+      mov('mov-a3', '2026-12-24', 4000, 'cat-salario', 'Salário anterior'),
+      // Fora das duas semanas
+      mov('mov-x1', '2026-12-10', -777, 'cat-mercado', 'Muito antigo'),
+    ]
+    const push = await post(srv, {
+      action: 'sync2', token, cursor: 0,
+      push: { categorias: [], movimentacoes: movs },
+    })
+    assert.equal(push.ok, true)
+    assert.equal(push.aceitos.movimentacoes.length, movs.length)
+
+    const resumo = await post(srv, {
+      action: 'resumo_semanal',
+      chave_muse: 'chave-muse-teste',
+      semana_inicio: '2026-12-28',
+    })
+    assert.equal(resumo.ok, true)
+    assert.deepEqual(resumo.semana, { inicio: '2026-12-28', fim: '2027-01-03' })
+    assert.deepEqual(resumo.semana_anterior, { inicio: '2026-12-21', fim: '2026-12-27' })
+
+    assert.deepEqual(resumo.totais, {
+      entradas_centavos: 500000,
+      saidas_centavos: 48550,
+      saldo_centavos: 451450,
+      lancamentos: 7,
+    })
+    assert.equal(resumo.comparacao.saidas_centavos_delta, 33550)
+    assert.equal(resumo.comparacao.saidas_percentual, 223.67)
+
+    const mercado = resumo.por_categoria.find((c) => c.categoria === 'Mercado' && c.tipo === 'saida')
+    assert.ok(mercado)
+    assert.equal(mercado.total_centavos, 15050)
+    assert.equal(mercado.lancamentos, 2)
+    assert.equal(mercado.delta_centavos_vs_anterior, 5050)
+    const lazer = resumo.por_categoria.find((c) => c.categoria === 'Lazer' && c.tipo === 'saida')
+    assert.equal(lazer.delta_centavos_vs_anterior, -3000)
+    const salario = resumo.por_categoria.find((c) => c.categoria === 'Salário' && c.tipo === 'entrada')
+    assert.ok(salario)
+    assert.equal(salario.total_centavos, 500000)
+    assert.equal(salario.delta_centavos_vs_anterior, 100000)
+    // Saídas vêm ordenadas por total desc antes das entradas
+    assert.equal(resumo.por_categoria[0].categoria, 'Moradia')
+    assert.equal(resumo.por_categoria[0].tipo, 'saida')
+    assert.equal(resumo.por_categoria[resumo.por_categoria.length - 1].tipo, 'entrada')
+
+    assert.equal(resumo.maiores_gastos.length, 5)
+    assert.equal(resumo.maiores_gastos[0].categoria, 'Moradia')
+    assert.equal(resumo.maiores_gastos[0].valor_centavos, 30000)
+    assert.ok(resumo.maiores_gastos.every((g) => !('transacao_id' in g)))
+    assert.ok(!resumo.maiores_gastos.some((g) => g.descricao === 'Cancelado'))
+
+    assert.deepEqual(resumo.por_origem, [
+      { origem: 'muse-teste', lancamentos: 7, saidas_centavos: 48550 },
+    ])
+
+    // Semana atual: aceita data_referencia e calcula segunda-domingo.
+    const porReferencia = await post(srv, {
+      action: 'resumo_semanal',
+      chave_muse: 'chave-muse-teste',
+      data_referencia: '2026-12-31',
+    })
+    assert.equal(porReferencia.ok, true)
+    assert.deepEqual(porReferencia.semana, { inicio: '2026-12-28', fim: '2027-01-03' })
+
+    const invalida = await post(srv, {
+      action: 'resumo_semanal',
+      chave_muse: 'chave-muse-teste',
+      semana_inicio: '2026-02-30',
+    })
+    assert.equal(invalida.ok, false)
+    assert.equal(invalida.erro, 'data_invalida')
+  } finally {
+    await srv.close()
+  }
+})
+
+test('resumo_semanal: escopos separados (leitura_resumo x criar_lancamento)', async () => {
+  const srv = await novoMock()
+  try {
+    const hash = (s) => crypto.createHash('sha256').update(s).digest('hex')
+    srv.banco.muses.push(
+      {
+        muse: 'muse-so-lancar', chave_hash: hash('chave-so-lancar'),
+        escopo: 'criar_lancamento', criado_em: new Date().toISOString(),
+        ultimo_uso_em: null, revogado_em: null,
+      },
+      {
+        muse: 'muse-so-resumo', chave_hash: hash('chave-so-resumo'),
+        escopo: 'leitura_resumo', criado_em: new Date().toISOString(),
+        ultimo_uso_em: null, revogado_em: null,
+      }
+    )
+
+    // Chave com criar_lancamento não pode ler resumo.
+    const semEscopoResumo = await post(srv, {
+      action: 'resumo_semanal', chave_muse: 'chave-so-lancar',
+    })
+    assert.equal(semEscopoResumo.ok, false)
+    assert.equal(semEscopoResumo.erro, 'nao_autorizado')
+
+    // Chave com leitura_resumo não pode lançar.
+    const semEscopoLancar = await post(srv, {
+      action: 'lancar',
+      chave_muse: 'chave-so-resumo',
+      idempotency_key: 'idem-sem-permissao',
+      data_compra: '2026-12-29',
+      valor_centavos: 100,
+      tipo: 'saida',
+      categoria: 'Mercado',
+      origem: 'muse-so-resumo',
+      criado_em: '2026-12-29T12:00:00.000Z',
+    })
+    assert.equal(semEscopoLancar.ok, false)
+    assert.equal(semEscopoLancar.erro, 'nao_autorizado')
+
+    // Chave só de resumo lê normalmente.
+    const resumo = await post(srv, {
+      action: 'resumo_semanal', chave_muse: 'chave-so-resumo',
+    })
+    assert.equal(resumo.ok, true)
+    assert.ok(resumo.semana.inicio && resumo.semana.fim)
+  } finally {
+    await srv.close()
+  }
+})
+
+test('URL do GAS: validação e prioridade salva > build > mock DEV', () => {
+  const gasUrl = 'https://script.google.com/macros/s/abc/exec'
+  const buildUrl = 'https://script.google.com/macros/s/build/exec'
+
+  assert.equal(validateGasUrl(gasUrl).valid, true)
+  assert.equal(validateGasUrl(`  ${gasUrl}  `).url, gasUrl)
+  assert.equal(validateGasUrl('').valid, false)
+  assert.equal(validateGasUrl('http://script.google.com/macros/s/abc/exec').valid, false)
+  assert.equal(validateGasUrl('https://example.com/macros/s/abc/exec').valid, false)
+  assert.equal(validateGasUrl('URL_NAO_CONFIGURADA').valid, false)
+  assert.equal(validateGasUrl(DEV_MOCK_GAS_URL).valid, false)
+  assert.equal(validateGasUrl(DEV_MOCK_GAS_URL, { dev: true }).valid, true)
+  assert.equal(validateGasUrl('http://localhost:3100', { dev: true }).valid, true)
+  assert.equal(validateGasUrl('http://localhost:3100', { dev: false }).valid, false)
+
+  assert.equal(resolveGasUrl({ savedUrl: gasUrl, buildUrl, dev: true }), gasUrl)
+  assert.equal(resolveGasUrl({ savedUrl: 'invalida', buildUrl, dev: false }), buildUrl)
+  assert.equal(resolveGasUrl({ savedUrl: '', buildUrl: 'URL_NAO_CONFIGURADA', dev: true }), DEV_MOCK_GAS_URL)
+  assert.equal(resolveGasUrl({ savedUrl: '', buildUrl: '', dev: false }), '')
+})
+
+test('GET do mock responde identificação esperada pelo setup', async () => {
+  const srv = await novoMock()
+  try {
+    const res = await fetch(srv.url)
+    const data = await res.json()
+    assert.equal(data.ok, true)
+    assert.equal(data.app, 'Financeiro PWA')
   } finally {
     await srv.close()
   }

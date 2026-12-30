@@ -3,7 +3,7 @@
  * Recebe POST com Content-Type: text/plain e JSON no body.
  * Contrato único: toda resposta tem booleano `ok`.
  * Erro de autenticação usa sempre `nao_autorizado`.
- * Rotas: provision | sync2 | lancar.
+ * Rotas: provision | sync2 | lancar | resumo_semanal.
  */
 
 function respostaJSON(obj) {
@@ -46,6 +46,10 @@ function doPost(e) {
 
     if (action === 'lancar') {
       return respostaJSON(doLancar(dados));
+    }
+
+    if (action === 'resumo_semanal') {
+      return respostaJSON(doResumoSemanal(dados));
     }
 
     return respostaJSON({ ok: false, erro: 'acao_invalida' });
