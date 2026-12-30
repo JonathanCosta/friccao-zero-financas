@@ -906,3 +906,23 @@ test('lancar: entrada grava valor positivo e aparece no resumo', async () => {
     await srv.close()
   }
 })
+
+test('chave_muse via query string autentica lancar e resumo', async () => {
+  const srv = await novoMock()
+  try {
+    srv.banco.muses[0].escopo = 'criar_lancamento,leitura_resumo'
+    const res = await fetch(`${srv.url}/?chave_muse=chave-muse-teste`, {
+      method: 'POST', headers: { 'Content-Type': 'text/plain' },
+      body: JSON.stringify({
+        action: 'lancar', idempotency_key: 'query-1', data_compra: '2026-12-29',
+        valor_centavos: 1000, tipo: 'saida', categoria: 'Mercado',
+        origem: 'muse-teste', criado_em: '2026-12-29T12:00:00.000Z',
+      }),
+    })
+    const data = await res.json()
+    assert.equal(data.ok, true)
+    assert.equal(data.status, 'criado')
+  } finally {
+    await srv.close()
+  }
+})

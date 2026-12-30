@@ -28,6 +28,11 @@ function doPost(e) {
 
     var action = dados.action || '';
 
+    // Cofre de credenciais injeta a chave na URL, nao no body.
+    if (!dados.chave_muse && e.parameter && e.parameter.chave_muse) {
+      dados.chave_muse = e.parameter.chave_muse;
+    }
+
     if (action === 'provision') {
       if (!verificarChaveMestra(dados.chave)) {
         return respostaJSON({ ok: false, erro: 'nao_autorizado' });
