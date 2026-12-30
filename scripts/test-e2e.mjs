@@ -150,11 +150,35 @@ async function testProvisionamento(page) {
 
   const header = await page.$('h1')
   const text = await header?.evaluate((el) => el.textContent)
-  if (text && text.includes('Financeiro')) {
+  if (text && text.includes('dimdim')) {
     ok('Provisionamento: tela Home exibida')
   } else {
     throw new Error('Home não apareceu após provisionamento')
   }
+}
+
+/** Conta movimentações salvas no IndexedDB (fonte primária local-first). */
+async function contarSalvos(page) {
+  return page.evaluate(() => new Promise((resolve, reject) => {
+    const req = indexedDB.open('financeiro')
+    req.onerror = () => reject(req.error)
+    req.onsuccess = () => {
+      const db = req.result
+      const countReq = db.transaction('movimentacoes', 'readonly').objectStore('movimentacoes').count()
+      countReq.onsuccess = () => { db.close(); resolve(countReq.result) }
+      countReq.onerror = () => reject(countReq.error)
+    }
+  }))
+}
+
+/** Espera o total de movimentações salvas atingir `esperado` (evita falso positivo do toast). */
+async function waitForSavedCount(page, esperado, timeout = 3000) {
+  const inicio = Date.now()
+  while (Date.now() - inicio < timeout) {
+    if (await contarSalvos(page) >= esperado) return true
+    await sleep(100)
+  }
+  return false
 }
 
 async function lancarRapido(page, valor, descricao, categoria) {
@@ -176,45 +200,42 @@ async function lancarRapido(page, valor, descricao, categoria) {
 
   const dropdown = await waitForDropdown(page)
   if (dropdown) {
-    const items = await dropdown.$$('li')
-    let clicked = false
-    for (const li of items) {
-      const txt = await li.evaluate((el) => el.textContent)
-      if (txt && txt.includes(categoria) && !txt.includes('Criar')) {
-        await li.click()
-        clicked = true
-        break
-      }
-    }
-    if (!clicked) {
-      const criar = await findByTextOnce(page, `Criar "${categoria}"`)
-      if (criar) {
-        await criar.click()
-        await sleep(500)
-      }
-    }
+    // Clique síncrono via DOM: um re-render do dropdown (debounce/filtro) não invalida o handle.
+    const escolhida = await page.evaluate((cat) => {
+      const lis = [...document.querySelectorAll('ul.absolute li')]
+      const opcao = lis.find((li) => !li.textContent.includes('Criar') && li.textContent.includes(cat))
+        || lis.find((li) => li.textContent.includes(`Criar "${cat}"`))
+      if (!opcao) return false
+      opcao.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }))
+      return true
+    }, categoria)
+    if (escolhida) await sleep(500)
   }
 
   await page.click('button[type="submit"]')
 }
   
 async function testLancamentos(page) {
+  let antes = await contarSalvos(page)
   await lancarRapido(page, '1500', 'Uber', 'Transporte')
-  await waitForText(page, 'Registro salvo!', 3000)
+  if (!(await waitForSavedCount(page, antes + 1))) return fail('Lançamento "Uber" (R$ 15,00): não salvo')
   ok('Lançamento "Uber" (R$ 15,00): salvo')
 
+  antes = await contarSalvos(page)
   await lancarRapido(page, '4590', 'Almoço', 'Alimentação')
-  await waitForText(page, 'Registro salvo!', 3000)
+  if (!(await waitForSavedCount(page, antes + 1))) return fail('Lançamento "Almoço" (R$ 45,90): não salvo')
   ok('Lançamento "Almoço" (R$ 45,90): salvo')
 
+  antes = await contarSalvos(page)
   await lancarRapido(page, '500000', 'Salário mensal', 'Salário')
-  await waitForText(page, 'Registro salvo!', 3000)
+  if (!(await waitForSavedCount(page, antes + 1))) return fail('Lançamento "Salário" (R$ 5.000,00): não salvo')
   ok('Lançamento "Salário" (R$ 5.000,00): salvo')
 }
 
 async function testCategoriaDinamica(page) {
+  const antes = await contarSalvos(page)
   await lancarRapido(page, '8990', 'Academia mensal', 'Academia')
-  await waitForText(page, 'Registro salvo!', 3000)
+  if (!(await waitForSavedCount(page, antes + 1))) return fail('Categoria dinâmica "Academia": não salva')
   ok('Categoria dinâmica "Academia": criada e usada com sucesso')
 }
 
