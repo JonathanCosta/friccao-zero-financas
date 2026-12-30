@@ -1,64 +1,64 @@
 /**
  * Código.gs — Entrypoint do Web App GAS.
  * Recebe POST com Content-Type: text/plain e JSON no body.
- * Roteia por dados.action: 'provision' ou 'sync'.
- *
- * A-1: Mensagens de erro genéricas — detalhes internos apenas no StackDriver.
- * N-2: Proteção de quota por autenticação (chave mestra + token de dispositivo),
- *      não por origin — GAS web apps não expõem o HTTP Origin header ao script,
- *      e `setHeader()` não existe em `ContentService.TextOutput`.
- *      A autenticação ocorre antes de qualquer acesso à planilha.
+ * Contrato único: toda resposta tem booleano `ok`.
+ * Erro de autenticação usa sempre `nao_autorizado`.
+ * Rotas: provision | sync2 | lancar | resumo_semanal.
  */
 
-function doPost(e) {
+function respostaJSON(obj) {
   var saida = ContentService.createTextOutput();
   saida.setMimeType(ContentService.MimeType.JSON);
+  saida.setContent(JSON.stringify(obj));
+  return saida;
+}
 
+function doPost(e) {
   try {
     if (!e || !e.postData || !e.postData.contents) {
-      saida.setContent(JSON.stringify({ erro: 'requisicao_invalida' }));
-      return saida;
+      return respostaJSON({ ok: false, erro: 'requisicao_invalida' });
     }
 
-    var dados = JSON.parse(e.postData.contents);
+    var dados;
+    try {
+      dados = JSON.parse(e.postData.contents);
+    } catch (parseErr) {
+      return respostaJSON({ ok: false, erro: 'requisicao_invalida' });
+    }
+
     var action = dados.action || '';
 
     if (action === 'provision') {
       if (!verificarChaveMestra(dados.chave)) {
-        saida.setContent(JSON.stringify({ erro: 'nao_autorizado' }));
-        return saida;
+        return respostaJSON({ ok: false, erro: 'nao_autorizado' });
       }
-      var resultado = doProvision(dados);
-      saida.setContent(JSON.stringify(resultado));
-      return saida;
+      return respostaJSON(doProvision(dados));
     }
 
-    if (action === 'sync') {
+    if (action === 'sync2') {
       var token = dados.token || '';
-      var dispositivo = validateToken(token);
-
+      var dispositivo = validateToken(token, 'sync');
       if (!dispositivo) {
-        saida.setContent(JSON.stringify({ erro: 'nao_autorizado' }));
-        return saida;
+        return respostaJSON({ ok: false, erro: 'nao_autorizado' });
       }
-
-      var resultado = doSync(dados, dispositivo);
-      saida.setContent(JSON.stringify(resultado));
-      return saida;
+      return respostaJSON(doSync2(dados, dispositivo));
     }
 
-    saida.setContent(JSON.stringify({ erro: 'acao_invalida' }));
+    if (action === 'lancar') {
+      return respostaJSON(doLancar(dados));
+    }
+
+    if (action === 'resumo_semanal') {
+      return respostaJSON(doResumoSemanal(dados));
+    }
+
+    return respostaJSON({ ok: false, erro: 'acao_invalida' });
   } catch (err) {
     console.error('Erro critico no doPost: ' + err.stack);
-    saida.setContent(JSON.stringify({ erro: 'erro_interno_servidor' }));
+    return respostaJSON({ ok: false, erro: 'erro_interno_servidor' });
   }
-
-  return saida;
 }
 
 function doGet(e) {
-  var saida = ContentService.createTextOutput();
-  saida.setMimeType(ContentService.MimeType.JSON);
-  saida.setContent(JSON.stringify({ status: 'ok', app: 'Financeiro PWA' }));
-  return saida;
+  return respostaJSON({ ok: true, status: 'ok', app: 'Financeiro PWA' });
 }

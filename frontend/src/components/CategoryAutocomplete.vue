@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed } from 'vue'
+import { ref, computed, watch } from 'vue'
 import { db, type Categoria } from '../db/dexie'
 import { Plus } from '@lucide/vue'
 
@@ -16,6 +16,19 @@ const emit = defineEmits<{
 const query = ref('')
 const open = ref(false)
 const categorias = ref<Categoria[]>([])
+const inputCategoria = ref<HTMLInputElement | null>(null)
+
+// Quando o formulário limpa a categoria após salvar, o texto digitado também some.
+watch(
+  () => props.modelValue,
+  (cat) => {
+    if (cat === null) {
+      query.value = ''
+      open.value = false
+      if (inputCategoria.value) inputCategoria.value.value = ''
+    }
+  }
+)
 
 let debounceTimer: ReturnType<typeof setTimeout> | null = null
 
@@ -40,7 +53,7 @@ async function onInput() {
       .or('tipo')
       .equals('misto')
       .toArray()
-    categorias.value = cats
+    categorias.value = cats.filter((c) => !c.deletado_em)
     open.value = true
   }, 200)
 }
@@ -71,6 +84,7 @@ function onBlur() {
 <template>
   <div class="relative">
     <input
+      ref="inputCategoria"
       v-model="query"
       type="text"
       placeholder="Categoria"
