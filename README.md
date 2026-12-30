@@ -130,7 +130,8 @@ Payload de criação:
 }
 ```
 
-- `valor_centavos` é inteiro positivo; o GAS grava `valor` em reais com sinal no modelo interno.
+- `valor_centavos` é inteiro positivo e `tipo` aceita `saida` ou `entrada`; o GAS grava `valor`
+  em reais com sinal no modelo interno (negativo para saída, positivo para entrada).
 - Resposta: `{ ok, status: "criado" | "duplicado" | "conflito", transacao_id, sequencia }`.
 - Mesma `idempotency_key` + mesmo payload → `duplicado` sem criar linha. O hash do payload não
   inclui `criado_em`: retry do mesmo lançamento com timestamp novo continua duplicado.

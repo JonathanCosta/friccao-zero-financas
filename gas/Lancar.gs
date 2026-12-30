@@ -163,7 +163,7 @@ function validarLancamento(d, operacao) {
   if (!validarDataISO(d.data_compra)) return 'data_compra_invalida';
   if (typeof d.valor_centavos !== 'number' || !isFinite(d.valor_centavos) ||
       Math.floor(d.valor_centavos) !== d.valor_centavos || d.valor_centavos <= 0) return 'valor_centavos_invalido';
-  if (d.tipo !== 'saida') return 'tipo_invalido';
+  if (d.tipo !== 'saida' && d.tipo !== 'entrada') return 'tipo_invalido';
   if (typeof d.categoria !== 'string' || !d.categoria.trim() || d.categoria.length > 100) return 'categoria_invalida';
   if (d.criar_categoria !== undefined && d.criar_categoria !== null && typeof d.criar_categoria !== 'boolean') return 'criar_categoria_invalido';
   if (d.categoria_tipo !== undefined && d.categoria_tipo !== null &&
@@ -232,7 +232,7 @@ function doLancar(dados) {
       var movNovo = {
         transacao_id: transacaoId,
         descricao: dados.descricao || '',
-        valor: -Math.abs(dados.valor_centavos) / 100,
+        valor: (dados.tipo === 'entrada' ? Math.abs(dados.valor_centavos) : -Math.abs(dados.valor_centavos)) / 100,
         categoria_id: categoriaId,
         data_transacao: dados.data_compra,
         criado_em: dados.criado_em,
@@ -320,7 +320,7 @@ function doLancar(dados) {
       descricao_anterior: atual.descricao
     });
     atual.descricao = dados.descricao || '';
-    atual.valor = -Math.abs(dados.valor_centavos) / 100;
+    atual.valor = (dados.tipo === 'entrada' ? Math.abs(dados.valor_centavos) : -Math.abs(dados.valor_centavos)) / 100;
     atual.categoria_id = categoriaCorrigida;
     atual.data_transacao = dados.data_compra;
     atual.atualizado_em = agoraCorr;

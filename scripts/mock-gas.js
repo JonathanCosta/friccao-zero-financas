@@ -517,7 +517,7 @@ export async function createMockGasServer(options = {}) {
     if (!validarDataISO(d.data_compra)) return 'data_compra_invalida'
     if (typeof d.valor_centavos !== 'number' || !Number.isFinite(d.valor_centavos) ||
         !Number.isInteger(d.valor_centavos) || d.valor_centavos <= 0) return 'valor_centavos_invalido'
-    if (d.tipo !== 'saida') return 'tipo_invalido'
+    if (d.tipo !== 'saida' && d.tipo !== 'entrada') return 'tipo_invalido'
     if (typeof d.categoria !== 'string' || !d.categoria.trim() || d.categoria.length > 100) return 'categoria_invalida'
     if (d.criar_categoria !== undefined && d.criar_categoria !== null && typeof d.criar_categoria !== 'boolean') return 'criar_categoria_invalido'
     if (d.categoria_tipo !== undefined && d.categoria_tipo !== null &&
@@ -571,7 +571,7 @@ export async function createMockGasServer(options = {}) {
       const agora = nowISO()
       banco.movimentacoes.push({
         transacao_id: transacaoId, descricao: dados.descricao || '',
-        valor: -Math.abs(dados.valor_centavos) / 100, categoria_id: categoriaId,
+        valor: (dados.tipo === 'entrada' ? Math.abs(dados.valor_centavos) : -Math.abs(dados.valor_centavos)) / 100, categoria_id: categoriaId,
         data_transacao: dados.data_compra, criado_em: dados.criado_em,
         atualizado_em: agora, deletado_em: null, origem_registro: dados.origem,
         comprovante_url: '', dispositivo_origem: 'muse:' + muse.muse,
@@ -633,7 +633,7 @@ export async function createMockGasServer(options = {}) {
       categoria_anterior: mov.categoria_id, descricao_anterior: mov.descricao,
     })
     mov.descricao = dados.descricao || ''
-    mov.valor = -Math.abs(dados.valor_centavos) / 100
+    mov.valor = (dados.tipo === 'entrada' ? Math.abs(dados.valor_centavos) : -Math.abs(dados.valor_centavos)) / 100
     mov.categoria_id = categoriaId
     mov.data_transacao = dados.data_compra
     mov.atualizado_em = agora

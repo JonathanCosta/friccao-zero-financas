@@ -871,3 +871,38 @@ test('GET do mock responde identificação esperada pelo setup', async () => {
     await srv.close()
   }
 })
+
+test('lancar: entrada grava valor positivo e aparece no resumo', async () => {
+  const srv = await novoMock()
+  try {
+    srv.banco.muses[0].escopo = 'criar_lancamento,leitura_resumo'
+    const base = {
+      action: 'lancar', chave_muse: 'chave-muse-teste',
+      data_compra: '2026-12-29', origem: 'muse-teste',
+      criado_em: '2026-12-29T12:00:00.000Z',
+    }
+    const entrada = await post(srv, {
+      ...base, idempotency_key: 'entrada-salario-1', valor_centavos: 850000,
+      tipo: 'entrada', categoria: 'Salário', criar_categoria: true,
+      descricao: 'Salário teste',
+    })
+    assert.equal(entrada.ok, true)
+    assert.equal(entrada.status, 'criado')
+    const mov = srv.banco.movimentacoes.find((m) => m.transacao_id === entrada.transacao_id)
+    assert.equal(mov.valor, 8500)
+    const cat = srv.banco.categorias.find((c) => c.categoria_id === mov.categoria_id)
+    assert.equal(cat.tipo, 'entrada')
+    const invalido = await post(srv, {
+      ...base, idempotency_key: 'tipo-invalido-1', valor_centavos: 100,
+      tipo: 'transferencia', categoria: 'Mercado',
+    })
+    assert.equal(invalido.ok, false)
+    const resumo = await post(srv, {
+      action: 'resumo_semanal', chave_muse: 'chave-muse-teste',
+      semana_inicio: '2026-12-28',
+    })
+    assert.equal(resumo.totais.entradas_centavos, 850000)
+  } finally {
+    await srv.close()
+  }
+})
