@@ -27,6 +27,11 @@ function irDashboard() {
 }
 
 function onAuthorized() {
+  if (state.pendingConfig) {
+    state.showConfigModal = true
+    state.pendingConfig = false
+    return
+  }
   router.push('/dashboard')
 }
 </script>
@@ -58,7 +63,7 @@ function onAuthorized() {
     <PinModal
       v-if="state.showPinModal"
       @authorized="onAuthorized"
-      @close="state.showPinModal = false"
+      @close="state.showPinModal = false; state.pendingConfig = false"
     />
 
     <Toast

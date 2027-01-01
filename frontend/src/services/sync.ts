@@ -1,6 +1,7 @@
 import { db, type Categoria, type Movimentacao } from '../db/dexie'
 import { getEffectiveGasUrl } from '../config'
 import {
+  clearTokenRefused,
   getDeviceToken,
   markTokenRefused,
   setDispositivoId,
@@ -239,13 +240,15 @@ export async function syncToGAS(): Promise<SyncResult> {
     }
 
     if (!data.ok && data.erro === 'nao_autorizado') {
+      // Não apaga o token: o aparelho continua lançável offline; o banner
+      // de reconfiguração toma conta da recuperação.
       markTokenRefused()
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new CustomEvent('dimdim-token-recusado'))
       }
       return {
         synced: false,
-        message: 'Token recusado — faça o provisionamento novamente',
+        message: 'Token recusado — reconfigure o aparelho; seus lançamentos locais estão salvos',
       }
     }
 
@@ -254,6 +257,12 @@ export async function syncToGAS(): Promise<SyncResult> {
     }
 
     const aplicadas = await aplicarAlteracoes(data)
+
+    // Sync voltou a funcionar: limpa a marca de recusado e avisa a UI.
+    clearTokenRefused()
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('dimdim-token-reautorizado'))
+    }
 
     const mapping = data.mapeamento_categorias || {}
     await aplicarMapeamentoCategorias(mapping)

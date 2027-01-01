@@ -14,7 +14,7 @@
 - **Local-First:** Dexie.js (IndexedDB) é fonte primária. Google Apps Script é destino de sincronização, não backend transacional.
 - **Router hash mode** (`createWebHashHistory`) — essencial para PWA offline.
 - **Router guard:** rota `/dashboard` redireciona para `/` se `isAuthorized === false` (não bloqueia).
-- **Provisionamento:** `App.vue` checa `device_token` no `onMounted`. Sem token, renderiza `<SetupDevice />` no lugar de `<router-view />`.
+- **Provisionamento:** `App.vue` checa `device_token` no `onMounted`. Sem token, renderiza `<SetupDevice />` no lugar de `<router-view />`. Com token, engrenagem no Dashboard abre o modal de reconfiguração; token recusado no sync mostra banner com "Reconfigurar agora" / "Continuar offline" (não apaga o token nem bloqueia lançar).
 - **PIN:** SHA-256 via `crypto.subtle.digest`. Hash salvo como `pin_hash` no localStorage. Fluxo: criar → confirmar → logar.
 - **Auto-lock:** 3min inatividade + `visibilitychange` → `isAuthorized = false`.
 

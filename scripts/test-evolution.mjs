@@ -926,3 +926,142 @@ test('chave_muse via query string autentica lancar e resumo', async () => {
     await srv.close()
   }
 })
+
+test('reconfig: validar_token aceita token válido e recusa inválido/revogado', async () => {
+  const srv = await novoMock()
+  try {
+    const token = await provisionar(srv)
+    const disp = srv.banco.dispositivos[0]
+
+    const ok = await post(srv, { action: 'validar_token', token })
+    assert.equal(ok.ok, true)
+    assert.equal(ok.dispositivo_id, disp.dispositivo_id)
+    assert.equal(ok.nome_dispositivo, 'teste')
+
+    const recusado = await post(srv, { action: 'validar_token', token: 'inexistente' })
+    assert.equal(recusado.ok, false)
+    assert.equal(recusado.erro, 'nao_autorizado')
+
+    const semToken = await post(srv, { action: 'validar_token' })
+    assert.equal(semToken.ok, false)
+    assert.equal(semToken.erro, 'nao_autorizado')
+
+    disp.revogado_em = new Date().toISOString()
+    const revogado = await post(srv, { action: 'validar_token', token })
+    assert.equal(revogado.ok, false)
+    assert.equal(revogado.erro, 'nao_autorizado')
+  } finally {
+    await srv.close()
+  }
+})
+
+test('reconfig: renomear_dispositivo persiste, exige token e recusa nome vazio', async () => {
+  const srv = await novoMock()
+  try {
+    const token = await provisionar(srv)
+
+    const vazio = await post(srv, {
+      action: 'renomear_dispositivo', token, nome_dispositivo: '   ',
+    })
+    assert.equal(vazio.ok, false)
+    assert.equal(vazio.erro, 'nome_invalido')
+
+    const invalido = await post(srv, {
+      action: 'renomear_dispositivo', token: 'errado', nome_dispositivo: 'Novo nome',
+    })
+    assert.equal(invalido.ok, false)
+    assert.equal(invalido.erro, 'nao_autorizado')
+
+    const ok = await post(srv, {
+      action: 'renomear_dispositivo', token, nome_dispositivo: '  Celular do João  ',
+    })
+    assert.equal(ok.ok, true)
+    assert.equal(ok.nome_dispositivo, 'Celular do João')
+    assert.ok(srv.banco.dispositivos[0].nome_dispositivo === 'Celular do João')
+    assert.ok(srv.banco.dispositivos[0].ultimo_uso_em)
+  } finally {
+    await srv.close()
+  }
+})
+
+test('reconfig: provision com token_atual válido reaproveita a linha e invalida o token antigo', async () => {
+  const srv = await novoMock()
+  try {
+    const tokenAntigo = await provisionar(srv)
+    const dispAntes = srv.banco.dispositivos[0]
+    const qtdLinhasAntes = srv.banco.dispositivos.length
+
+    const r = await post(srv, {
+      action: 'provision', chave: 'dev', nome_dispositivo: 'renomeado',
+      token_atual: tokenAntigo,
+    })
+    assert.equal(r.ok, true)
+    assert.equal(r.reaproveitado, true)
+    assert.equal(r.dispositivo_id, dispAntes.dispositivo_id)
+    assert.ok(r.token_acesso && r.token_acesso !== tokenAntigo)
+    assert.equal(srv.banco.dispositivos.length, qtdLinhasAntes)
+
+    const dispDepois = srv.banco.dispositivos.find(
+      (d) => d.dispositivo_id === dispAntes.dispositivo_id
+    )
+    assert.equal(dispDepois.nome_dispositivo, 'renomeado')
+    assert.ok(dispDepois.token_hash)
+
+    // Token antigo passa a ser recusado; o novo é aceito.
+    const syncAntigo = await post(srv, { action: 'sync2', token: tokenAntigo, push: {}, cursor: 0 })
+    assert.equal(syncAntigo.ok, false)
+    assert.equal(syncAntigo.erro, 'nao_autorizado')
+
+    const syncNovo = await post(srv, { action: 'sync2', token: r.token_acesso, push: {}, cursor: 0 })
+    assert.equal(syncNovo.ok, true)
+    assert.equal(syncNovo.dispositivo_id, dispAntes.dispositivo_id)
+  } finally {
+    await srv.close()
+  }
+})
+
+test('reconfig: provision com token_atual inválido cria dispositivo novo', async () => {
+  const srv = await novoMock()
+  try {
+    const token1 = await provisionar(srv)
+    const qtdAntes = srv.banco.dispositivos.length
+
+    const r = await post(srv, {
+      action: 'provision', chave: 'dev', nome_dispositivo: 'outro',
+      token_atual: 'token-inexistente',
+    })
+    assert.equal(r.ok, true)
+    assert.equal(r.reaproveitado, false)
+    assert.notEqual(r.dispositivo_id, srv.banco.dispositivos[0].dispositivo_id)
+    assert.equal(srv.banco.dispositivos.length, qtdAntes + 1)
+
+    const sync1 = await post(srv, { action: 'sync2', token: token1, push: {}, cursor: 0 })
+    assert.equal(sync1.ok, true)
+    const sync2 = await post(srv, { action: 'sync2', token: r.token_acesso, push: {}, cursor: 0 })
+    assert.equal(sync2.ok, true)
+  } finally {
+    await srv.close()
+  }
+})
+
+test('reconfig: chave mestra errada no provision não invalida token já provisionado', async () => {
+  const srv = await novoMock()
+  try {
+    const token = await provisionar(srv)
+
+    const errado = await post(srv, {
+      action: 'provision', chave: 'errada', nome_dispositivo: 'x',
+      token_atual: token,
+    })
+    assert.equal(errado.ok, false)
+    assert.equal(errado.erro, 'nao_autorizado')
+
+    const validar = await post(srv, { action: 'validar_token', token })
+    assert.equal(validar.ok, true)
+
+    const sync = await post(srv, { action: 'sync2', token, push: {}, cursor: 0 })
+    assert.equal(sync.ok, true)
+  } finally {
+    await srv.close()
+  }
+})
