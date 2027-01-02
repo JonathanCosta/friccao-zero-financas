@@ -5,6 +5,9 @@ export interface AuthState {
   deviceToken: string | null
   pinHash: string | null
   showPinModal: boolean
+  tokenRefused: boolean
+  showConfigModal: boolean
+  pendingConfig: boolean
 }
 
 const state = reactive<AuthState>({
@@ -12,6 +15,9 @@ const state = reactive<AuthState>({
   deviceToken: null,
   pinHash: null,
   showPinModal: false,
+  tokenRefused: false,
+  showConfigModal: false,
+  pendingConfig: false,
 })
 
 let idleTimer: ReturnType<typeof setTimeout> | null = null
@@ -32,6 +38,7 @@ export function useAuth() {
     isInitialized = true
     state.deviceToken = localStorage.getItem('device_token')
     state.pinHash = localStorage.getItem('pin_hash')
+    state.tokenRefused = localStorage.getItem('token_recusado_em') !== null
     setupVisibilityListener()
     setupActivityListener()
   }
@@ -59,11 +66,30 @@ export function useAuth() {
   function setDeviceToken(token: string) {
     state.deviceToken = token
     localStorage.setItem('device_token', token)
+    state.tokenRefused = false
+    localStorage.removeItem('token_recusado_em')
   }
 
   function clearDeviceToken() {
     state.deviceToken = null
     localStorage.removeItem('device_token')
+  }
+
+  function markTokenRefused() {
+    state.tokenRefused = true
+  }
+
+  function clearTokenRefused() {
+    state.tokenRefused = false
+  }
+
+  function openConfigModal() {
+    state.showConfigModal = true
+    state.pendingConfig = false
+  }
+
+  function closeConfigModal() {
+    state.showConfigModal = false
   }
 
   function isDeviceProvisioned(): boolean {
@@ -103,6 +129,10 @@ export function useAuth() {
     init,
     setDeviceToken,
     clearDeviceToken,
+    markTokenRefused,
+    clearTokenRefused,
+    openConfigModal,
+    closeConfigModal,
     isDeviceProvisioned,
     setPin,
     validatePin,

@@ -6,8 +6,11 @@ import { sanitizeLabel } from '../utils/sanitize'
 import VueApexCharts from 'vue3-apexcharts'
 import SyncButton from '../components/SyncButton.vue'
 import Toast from '../components/Toast.vue'
-import { Search, ChevronLeft, ChevronRight, Pencil, Trash2 } from '@lucide/vue'
+import { Search, ChevronLeft, ChevronRight, Pencil, Trash2, Settings } from '@lucide/vue'
 import ConfirmDestructiveModal from '../components/ConfirmDestructiveModal.vue'
+import { useAuth } from '../store/auth'
+
+const { openConfigModal } = useAuth()
 
 const ano = ref(new Date().getFullYear())
 const mes = ref(new Date().getMonth() + 1)
@@ -265,12 +268,21 @@ async function executarApagar() {
           <img src="/logo_transparent.png" alt="dimdim logo" class="w-10 h-10 object-contain drop-shadow-sm contrast-125 saturate-150" />
           <h1 class="text-2xl font-bold text-brand-text tracking-tight">dimdim</h1>
         </div>
-        <button
-          @click="$router.push('/')"
-          class="text-sm text-gray-500 hover:text-brand-sync transition"
-        >
-          Lançar
-        </button>
+        <div class="flex items-center gap-2">
+          <button
+            @click="openConfigModal"
+            aria-label="Configurações do aparelho"
+            class="p-2 text-gray-500 hover:text-brand-sync hover:bg-brand-sync/10 rounded-lg transition"
+          >
+            <Settings class="w-5 h-5" />
+          </button>
+          <button
+            @click="$router.push('/')"
+            class="text-sm text-gray-500 hover:text-brand-sync transition"
+          >
+            Lançar
+          </button>
+        </div>
       </div>
     </header>
 

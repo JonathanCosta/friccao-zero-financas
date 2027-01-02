@@ -25,7 +25,7 @@ Navegador (local-first, offline)
   └── PWA (SW precache)
 
 GAS (backend pobre em Sheets)
-  ├── Código.gs ───────────── doPost: provision | sync2 | lancar (sempre { ok: boolean })
+  ├── Código.gs ───────────── doPost: provision | validar_token | renomear_dispositivo | sync2 | lancar | resumo_semanal (sempre { ok: boolean })
   ├── Auth.gs ─────────────── provisionamento; planilha guarda hash SHA-256 do token
   ├── Sync.gs ─────────────── sync2 com LockService, upsert em lote por ID, sequência
   ├── Lancar.gs ───────────── endpoint estreito das Muses (chave própria por Muse)
@@ -46,7 +46,9 @@ GAS (backend pobre em Sheets)
   `sync2` responde `cursor_reset: true` e devolve alterações desde o início; o frontend regrava o
   cursor para a sequência atual da resposta.
 - `SetupDevice` só aceita resposta com `token_acesso`; chave errada mostra erro e permite tentar de novo.
-- Token recusado no sync limpa o token local e reabre o provisionamento com aviso de re-provisionamento.
+- Token recusado no sync **não** limpa mais o token: marca `token_recusado_em`, o app segue lançável
+  offline e um banner persistente oferece "Reconfigurar agora" (modal pré-preenchido) ou "Continuar
+  offline". O sync funcionando de novo limpa a marca e o banner desaparece.
 
 ### Modelo local (Dexie v3)
 
@@ -285,13 +287,32 @@ Resolução em tempo de execução, por aparelho:
 A URL salva precisa ser `https://script.google.com/...` (em DEV também é aceito o mock local).
 URL inválida não é salva. Sem URL configurada, o modo offline continua disponível.
 
+### Reconfigurar o aparelho (engrenagem no Dashboard)
+
+O Dashboard tem um botão de engrenagem ("Configurações do aparelho") que abre o setup como **modal
+de reconfiguração**, pré-preenchido com a URL efetiva e o nome salvo, com cancelar sem tocar em
+nada. O botão "Testar conexão" só faz o GET que identifica o dimdim, sem enviar chave nem gravar
+nada. O salvar é inteligente conforme o que mudou (testa a conexão antes e só grava localmente
+depois que o servidor aceita, com retrato da configuração anterior para desfazer em falha):
+
+- **Só nome mudou:** renomeia no servidor via `renomear_dispositivo` com o token atual; nada é
+  gravado em caso de erro.
+- **URL mudou sem chave:** testa o GET e valida o token atual na URL nova via `validar_token`. Se
+  aceito (mesma planilha, nova implantação), grava URL e nome mantendo token, cursor e pendências.
+  Se recusado (`nao_autorizado`), pede a chave de instalação da nova planilha, sem gravar nada.
+- **Com chave preenchida:** provisiona via `provision`, enviando `token_atual` quando houver. O
+  servidor **reaproveita o dispositivo** (mesmo `dispositivo_id`, token trocado) quando o
+  `token_atual` é válido — nesse caso o cursor de sync continua válido. Sem token válido, cria
+  dispositivo novo. Em troca de servidor sem reaproveitamento, um aviso com números reais do Dexie
+  pede confirmação antes de prosseguir; os dados locais são sempre mantidos e enviados à nova
+  planilha no próximo sync, que baixa do zero (cursor e marcadores de sync são reiniciados).
+
 ### Trocar de servidor
 
-A URL pode ser editada na tela de setup (inclusive quando o token anterior foi recusado). Ao
-trocar para uma URL diferente, o app limpa o token/dispositivo, o cursor de sync e a fila de
-pendências; as categorias e movimentações locais são **mantidas** e serão enviadas à nova
-planilha no próximo sync. Será necessário provisionar o aparelho novamente com a chave mestra
-do novo servidor. Confira o aviso exibido na tela antes de confirmar.
+A URL pode ser editada no modal de reconfiguração. Ao trocar para uma URL diferente, o app valida
+o token ou provisiona com a chave mestra do novo servidor **antes** de gravar qualquer coisa
+localmente; as categorias e movimentações locais são **mantidas** e serão enviadas à nova planilha
+no próximo sync. Confira o aviso exibido na tela antes de confirmar.
 
 ## Provisionar aparelhos
 
@@ -302,9 +323,16 @@ do novo servidor. Confira o aviso exibido na tela antes de confirmar.
    (`CHAVE_SECRETA` configurada no Apps Script) e o nome do aparelho.
 4. O app testa a conexão, recebe `token_acesso`, salva URL + token localmente e passa a usar `sync2`.
 5. Para cada aparelho adicional, repita o setup com a mesma chave mestra; cada um recebe token próprio.
+   Já provisionado, o setup vira o **modal de reconfiguração** (engrenagem no Dashboard): renomear
+   sem chave (`renomear_dispositivo`), trocar de URL validando o token (`validar_token`) ou
+   provisionar de novo (`provision` reaproveitando o dispositivo quando o token atual ainda é válido).
 6. Em dev (`npm run dev` + mock), o mock exige a chave mestra configurada (padrão `teste123`,
    ou `MOCK_MASTER_KEY`); chave ausente/errada retorna `nao_autorizado`, como no GAS real. Sem
    servidor, o botão de modo offline continua disponível.
+
+**Importante:** as ações `validar_token` e `renomear_dispositivo` e o reaproveitamento do
+`provision` precisam existir no servidor. Se você atualizou o GAS, **republique o Apps Script**
+(nova versão da mesma implantação, acesso "Qualquer pessoa") para as rotas novas responderem.
 
 ---
 

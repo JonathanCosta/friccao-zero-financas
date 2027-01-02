@@ -2,7 +2,8 @@
 /**
  * Mock GAS Server — Simula o backend Google Apps Script localmente.
  * Contrato real: toda resposta tem `ok` booleano; autenticação falha com
- * `nao_autorizado`; ações provision | sync2 | lancar | resumo_semanal.
+ * `nao_autorizado`; ações provision | validar_token | renomear_dispositivo |
+ * sync2 | lancar | resumo_semanal.
  *
  * Uso CLI: node scripts/mock-gas.js
  * Uso em testes: import { createMockGasServer } from './mock-gas.js'
@@ -308,16 +309,40 @@ export async function createMockGasServer(options = {}) {
     if (!masterKey || !dados.chave || dados.chave !== masterKey) {
       return { status: 200, body: { ok: false, erro: 'nao_autorizado' } }
     }
-    const token = crypto.randomUUID()
-    const dispositivoId = crypto.randomUUID()
-    const agora = nowISO()
     const nome = String(dados.nome_dispositivo || 'Desconhecido').slice(0, 100)
+    const agora = nowISO()
+    const token = crypto.randomUUID()
+
+    // Com token_atual válido (escopo sync, não revogado): reaproveita a linha,
+    // troca token_hash, mantém dispositivo_id e devolve reaproveitado: true.
+    const atual = dados.token_atual
+      ? banco.dispositivos.find(
+          (d) => d.token_hash === sha256(String(dados.token_atual)) && !d.revogado_em &&
+            temEscopo(d.escopo || 'sync', 'sync')
+        )
+      : null
+    if (atual) {
+      atual.token_hash = sha256(token)
+      atual.nome_dispositivo = nome
+      atual.ultimo_uso_em = agora
+      salvar()
+      return {
+        status: 200,
+        body: {
+          ok: true, sucesso: true, dispositivo_id: atual.dispositivo_id,
+          token_acesso: token, escopo: 'sync', criado_em: agora,
+          reaproveitado: true,
+        },
+      }
+    }
+
+    const dispositivoId = crypto.randomUUID()
     banco.dispositivos.push({
       dispositivo_id: dispositivoId,
       nome_dispositivo: nome,
       token_hash: sha256(token),
       criado_em: agora,
-      ultimo_uso_em: null,
+      ultimo_uso_em: agora,
       revogado_em: null,
       escopo: 'sync',
     })
@@ -327,6 +352,42 @@ export async function createMockGasServer(options = {}) {
       body: {
         ok: true, sucesso: true, dispositivo_id: dispositivoId,
         token_acesso: token, escopo: 'sync', criado_em: agora,
+        reaproveitado: false,
+      },
+    }
+  }
+
+  function handleValidarToken(dados) {
+    const dispositivo = autenticarDispositivo(dados.token)
+    if (!dispositivo) return { status: 200, body: { ok: false, erro: 'nao_autorizado' } }
+    return {
+      status: 200,
+      body: {
+        ok: true,
+        dispositivo_id: dispositivo.dispositivo_id,
+        nome_dispositivo: dispositivo.nome_dispositivo,
+      },
+    }
+  }
+
+  function handleRenomearDispositivo(dados) {
+    const dispositivo = autenticarDispositivo(dados.token)
+    if (!dispositivo) return { status: 200, body: { ok: false, erro: 'nao_autorizado' } }
+    const nome = typeof dados.nome_dispositivo === 'string' || typeof dados.nome_dispositivo === 'number'
+      ? String(dados.nome_dispositivo).trim()
+      : ''
+    if (!nome || nome.length > 100) {
+      return { status: 200, body: { ok: false, erro: 'nome_invalido' } }
+    }
+    dispositivo.nome_dispositivo = nome
+    dispositivo.ultimo_uso_em = nowISO()
+    salvar()
+    return {
+      status: 200,
+      body: {
+        ok: true,
+        dispositivo_id: dispositivo.dispositivo_id,
+        nome_dispositivo: nome,
       },
     }
   }
@@ -860,6 +921,8 @@ export async function createMockGasServer(options = {}) {
       const action = dados.action || ''
       let saida
       if (action === 'provision') saida = handleProvision(dados)
+      else if (action === 'validar_token') saida = handleValidarToken(dados)
+      else if (action === 'renomear_dispositivo') saida = handleRenomearDispositivo(dados)
       else if (action === 'sync2') saida = handleSync2(dados)
       else if (action === 'lancar') saida = handleLancar(dados)
       else if (action === 'resumo_semanal') saida = handleResumoSemanal(dados)
